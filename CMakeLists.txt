@@ -17,6 +17,10 @@ add_executable(viper850-qp-example viper850-qp-example.cpp)
 target_link_libraries(viper850-qp-example PUBLIC ${VISP_LIBRARIES} proxsuite::proxsuite pinocchio::pinocchio)
 target_include_directories(viper850-qp-example PUBLIC ${VISP_INCLUDE_DIRS})
 
+add_executable(comparing-jacobians comparing-jacobians.cpp)
+target_link_libraries(comparing-jacobians PUBLIC ${VISP_LIBRARIES} pinocchio::pinocchio)
+target_include_directories(comparing-jacobians PUBLIC ${VISP_INCLUDE_DIRS})
+
 set(URDF_FOLDER ${CMAKE_BINARY_DIR}/urdf)
 
 add_custom_command(
