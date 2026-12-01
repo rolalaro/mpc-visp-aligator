@@ -75,7 +75,6 @@
 #include <visp3/robot/vpSimulatorViper850.h>
 #include <visp3/visual_features/vpFeatureBuilder.h>
 #include <visp3/visual_features/vpFeaturePoint.h>
-#include <visp3/vs/vpServo.h>
 
 #include <aligator/core/traj-opt-problem.hpp>
 #include <aligator/core/stage-model.hpp>
@@ -751,21 +750,21 @@ int main(int argc, const char **argv)
     const pin::FrameIndex cam_fid = model.getFrameId(opt_camera_frame_name);
     const int nq = model.nq, nu = model.nv;
     const double dt = 0.01;   // 50 Hz MPC
-    const int horizon = 25;   // 0.25 s lookahead
+    const int horizon = 25;   // 0.1 s lookahead
 
     // ---- Parameters ---------------------------------------------------------
 
     // // ++++ For Cost terms ++++
     const double w_img_max = 5e3;     // Maxime image error weight
     const double w_img_min = 5e2; // Minimal image error weight
-    double w_img = w_img_min;         // Current image error weight
-    double w_img_term = 1e4;    // terminal image error weight
+    double w_img = 5e2;         // Current image error weight
+    double w_img_term = 1e5;    // terminal image error weight
     const double w_pose_max = 5e1; // Maximum pose error weight
     const double w_pose_min = 5e1; // Minimum pose error weight
-    double w_pose = 5e0; // Current pose error weight
+    double w_pose = 1e2 /* 5e1 */; // Current pose error weight
     const double w_u_min = 2.5; // Minimal velocity regularization
     const double w_u_max = 500.; // Maximal velocity regularization
-    double w_u = w_u_max;           // Current velocity regularization
+    double w_u = 5e1;           // Current velocity regularization
 
     // // ++++ For Constraints terms ++++
     const double barrier_mu = 5e-2;     // barrier strength
@@ -872,11 +871,14 @@ int main(int argc, const char **argv)
 
     auto make_cost = [&](bool with_u) {
       CostStackTpl<Scalar> cs(space, nu);
-      cs.addCost(WeightedResidualCost<ImagePointResidual>(
-        space, img_res, w_img));
-      cs.addCost(WeightedResidualCost<PoseResidual>(space, pose_res, w_pose));
-      if (with_u)
-        cs.addCost(WeightedResidualCost<ControlResidual>(space, ctrl_res, w_u));
+      // cs.addCost(WeightedResidualCost<ImagePointResidual>(
+      //   space, img_res, w_img));
+      cs.addCost(QuadraticResidualCostTpl<Scalar>(space, img_res, w_img * MatrixXs::Identity(NB_POINTS * 2, NB_POINTS * 2)));
+      cs.addCost(QuadraticResidualCostTpl<Scalar>(space, pose_res, w_pose * MatrixXs::Identity(6, 6)));
+      if (with_u) {
+        cs.addCost(QuadraticResidualCostTpl<Scalar>(space, ctrl_res, R));
+      // cs.addCost(WeightedResidualCost<ControlResidual>(space, ctrl_res, w_u));
+      }
       if (opt_use_fov) {
         cs.addCost(FovBarrierCost(space, fov_soft, barrier_mu, barrier_delta, fov_h_on));
       }
@@ -1152,19 +1154,19 @@ int main(int argc, const char **argv)
 #if (VISP_CXX_STANDARD < VISP_CXX_STANDARD_11)
     if (display != nullptr) {
       delete display;
-  }
+    }
 #endif
     return EXIT_SUCCESS;
-}
+  }
   catch (const vpException &e) {
     std::cout << "Catch a ViSP exception: " << e << std::endl;
 #if (VISP_CXX_STANDARD < VISP_CXX_STANDARD_11)
     if (display != nullptr) {
       delete display;
-  }
+    }
 #endif
     return EXIT_FAILURE;
-}
+  }
 }
 #elif !(defined(VISP_HAVE_DISPLAY))
 int main()
