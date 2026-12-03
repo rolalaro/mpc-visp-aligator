@@ -202,8 +202,8 @@ public:
     pin::updateFramePlacement(model_, pdata_, fid_);
     const auto &fMc = pdata_.oMf[fid_];
 
-     // Compute the relative pose: C_rel = C_curr^-1 * C_des
-    // This is the pose of the target relative to the current camera.
+     // Compute the relative pose: C_rel = C_des * C_curr -1
+    // This is the current pose of the camera relative to the target.
     pin::SE3 err = cd_M_f_ * fMc;
 
     // Use the log map to get the 6D twist (translation and rotation vector)
@@ -217,7 +217,7 @@ public:
     pin::computeJointJacobians(model_, pdata_, q);
     pin::updateFramePlacement(model_, pdata_, fid_);
 
-    // For the residual log(C_curr^-1 * C_des), the Jacobian is exactly
+    // For the residual log(C_des * C_curr^-1), the Jacobian is exactly
     // the local frame Jacobian.
     pin::getFrameJacobian(model_, pdata_, fid_, pin::LOCAL, J_);
 
@@ -718,7 +718,7 @@ int main(int argc, const char **argv)
     std::cout << std::endl;
 
     // sets the initial camera location
-    vpHomogeneousMatrix cMo(-0.05, -0.05, 0.85, vpMath::rad(10), vpMath::rad(10), vpMath::rad(-30));
+    vpHomogeneousMatrix cMo(-0.05, -0.05, 0.7, vpMath::rad(10), vpMath::rad(10), vpMath::rad(-30));
 
     // Desired pose
     vpHomogeneousMatrix cdMo(vpHomogeneousMatrix(0.0, 0.0, 0.8, vpMath::rad(0), vpMath::rad(0), vpMath::rad(0)));
@@ -747,24 +747,21 @@ int main(int argc, const char **argv)
     // ---- Robot model --------------------------------------------------------
     pin::Model model;
     pin::urdf::buildModel(opt_urdf_path, model);
+    pin::Data tmp(model);
     const pin::FrameIndex cam_fid = model.getFrameId(opt_camera_frame_name);
     const int nq = model.nq, nu = model.nv;
-    const double dt = 0.01;   // 50 Hz MPC
-    const int horizon = 25;   // 0.1 s lookahead
 
     // ---- Parameters ---------------------------------------------------------
+    const double dt = 0.01;   // 100 Hz MPC
+    const int horizon = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 20 : 50); /* 20 | 50*/   // 0.1 s lookahead
 
     // // ++++ For Cost terms ++++
-    const double w_img_max = 5e3;     // Maxime image error weight
-    const double w_img_min = 5e2; // Minimal image error weight
-    double w_img = 5e2;         // Current image error weight
-    double w_img_term = 1e5;    // terminal image error weight
-    const double w_pose_max = 5e1; // Maximum pose error weight
-    const double w_pose_min = 5e1; // Minimum pose error weight
-    double w_pose = 1e2 /* 5e1 */; // Current pose error weight
+    const double w_img = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 6e3 : 5e2);   // 6e3 | 5e2      // Current image error weight
+    const double w_img_term = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e4 : 5e3); // 1e4 | 1e4    // terminal image error weight
+    const double w_pose = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e3 : 5e2); /* 1e3 | 5e2 */ // Current pose error weight
     const double w_u_min = 2.5; // Minimal velocity regularization
-    const double w_u_max = 500.; // Maximal velocity regularization
-    double w_u = 5e1;           // Current velocity regularization
+    const double w_u_max = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e3 : 1e3); // Maximal velocity regularization
+    double w_u = w_u_max; // 7e2 |  2.5e2           // Current velocity regularization
 
     // // ++++ For Constraints terms ++++
     const double barrier_mu = 5e-2;     // barrier strength
@@ -832,6 +829,27 @@ int main(int argc, const char **argv)
       vpMeterPixelConversion::convertPoint(cam, pd[i].get_x(), pd[i].get_y(), pd_ip[i]);
     }
 
+    // Helper to compute the current visual error and view constraint slack variable
+    auto compute_visual_error = [&](const VectorXs &q) {
+      pin::forwardKinematics(model, tmp, q);
+      pin::updateFramePlacement(model, tmp, cam_fid);
+      double fov_slack = std::numeric_limits<double>::max();
+      double s_sstart_inf = std::numeric_limits<double>::lowest();
+      for (unsigned int i = 0; i < NB_POINTS; ++i) {
+        const Eigen::Vector3d pc = tmp.oMf[cam_fid].actInv(target->p_f[i]);
+        const double Z = pc.z();
+        const double fov_slack_tmp = std::min({ x_max - pc.x() / Z, x_max + pc.x() / Z,
+          y_max - pc.y() / Z, y_max + pc.y() / Z });
+        fov_slack = std::min(fov_slack, fov_slack_tmp);
+        const double s_sstar_inf_tmp = std::max({ std::abs(pc.x() / Z - target->s_ref[i][0]), std::abs(pc.y() / Z - target->s_ref[i][1]) });
+        s_sstart_inf = std::max(s_sstar_inf_tmp, s_sstart_inf);
+      }
+      return std::pair<double, double>(s_sstart_inf, fov_slack);
+      };
+
+    std::pair<double, double> error_slack = compute_visual_error(q0);
+    static const double w_u_a = (w_u_max - w_u_min) / error_slack.first; // Coefficient for the computation of the velocity regularization term based on the current visual error
+
     // ---- Spaces, dynamics ---------------------------------------------------
     auto space = VectorSpaceTpl<Scalar>(nq);
 
@@ -871,13 +889,10 @@ int main(int argc, const char **argv)
 
     auto make_cost = [&](bool with_u) {
       CostStackTpl<Scalar> cs(space, nu);
-      // cs.addCost(WeightedResidualCost<ImagePointResidual>(
-      //   space, img_res, w_img));
       cs.addCost(QuadraticResidualCostTpl<Scalar>(space, img_res, w_img * MatrixXs::Identity(NB_POINTS * 2, NB_POINTS * 2)));
       cs.addCost(QuadraticResidualCostTpl<Scalar>(space, pose_res, w_pose * MatrixXs::Identity(6, 6)));
       if (with_u) {
-        cs.addCost(QuadraticResidualCostTpl<Scalar>(space, ctrl_res, R));
-      // cs.addCost(WeightedResidualCost<ControlResidual>(space, ctrl_res, w_u));
+        cs.addCost(WeightedResidualCost<ControlResidual>(space, ctrl_res, w_u));
       }
       if (opt_use_fov) {
         cs.addCost(FovBarrierCost(space, fov_soft, barrier_mu, barrier_delta, fov_h_on));
@@ -890,8 +905,7 @@ int main(int argc, const char **argv)
 
     // ---- Build the OCP --------------------------------------------------------
     using aligator::NegativeOrthantTpl;
-    std::vector<xyz::polymorphic<StageModelTpl<Scalar>>> dummy; // (not needed)
-    TrajOptProblemTpl<Scalar> problem(q0, nu, space, WeightedResidualCost<ImagePointResidual>(space, img_res, w_img_term));
+    TrajOptProblemTpl<Scalar> problem(q0, nu, space, QuadraticResidualCostTpl<Scalar>(space, img_res, w_img_term * MatrixXs::Identity(NB_POINTS * 2, NB_POINTS * 2)));
 
     for (int t = 0; t < horizon; ++t) {
       StageModelTpl<Scalar> stage(make_cost(true), dyn);
@@ -933,10 +947,9 @@ int main(int argc, const char **argv)
     // ---- MPC loop (simulation) ---------------------------------------------------
     VectorXs q = q0;
     vpColVector q_visp = q0_visp;
-    pin::Data tmp(model);
     double s_sstart_inf_pix = std::numeric_limits<double>::max();
     const double thresh_error_pix = 0.005;
-    const double max_iter = 20000; // 2000
+    const double max_iter = 20000;
     const unsigned int warm_up_iters = 0;
     bool clicked = false;
     while ((s_sstart_inf_pix > thresh_error_pix) && (k < max_iter) && (!clicked)) {
@@ -989,18 +1002,6 @@ int main(int argc, const char **argv)
         visp::visp2eigen(wP_3d, target->p_f[i]);
       }
 
-      // Adaptation logic: adjust weights based on current error (s_sstart_inf_pix from previous iter)
-      // High error -> Low w_img, High w_u (Smooth start)
-      // Low error -> High w_img, Low w_u (Precise convergence)
-      if (k > 1) {
-        static const double alpha = 0.95;
-        static const double one_minus_alpha = 1. - alpha;
-        double target_w_img = std::max(w_img_min, w_img_max - 160.0 * s_sstart_inf_pix);
-        w_img = alpha * w_img + one_minus_alpha * target_w_img;
-        double target_w_u = std::min(w_u_max, w_u_min + 5.0 * s_sstart_inf_pix);
-        w_u = alpha * w_u + one_minus_alpha * target_w_u;
-      }
-
       // 2) solve, warm-started
       xs[0] = q;
       auto t0 = std::chrono::steady_clock::now();
@@ -1037,23 +1038,14 @@ int main(int argc, const char **argv)
         robot.setVelocity(vpRobot::ARTICULAR_FRAME, qdot);
       }
 
-      ///TODO: Monitoring
-      pin::forwardKinematics(model, tmp, q);
-      pin::updateFramePlacement(model, tmp, cam_fid);
-
-      double fov_slack = std::numeric_limits<double>::max();
-      double s_sstart_inf = std::numeric_limits<double>::lowest();
-      for (unsigned int i = 0; i < NB_POINTS; ++i) {
-        const Eigen::Vector3d pc = tmp.oMf[cam_fid].actInv(target->p_f[i]);
-        const double Z = pc.z();
-        const double fov_slack_tmp = std::min({ x_max - pc.x() / Z, x_max + pc.x() / Z,
-          y_max - pc.y() / Z, y_max + pc.y() / Z });
-        fov_slack = std::min(fov_slack, fov_slack_tmp);
-        const double s_sstar_inf_tmp = std::max({ std::abs(pc.x() / Z - target->s_ref[i][0]), std::abs(pc.y() / Z - target->s_ref[i][1]) });
-        s_sstart_inf = std::max(s_sstar_inf_tmp, s_sstart_inf);
-      }
+      // Updating velocity regularization based on the current visual error
+      error_slack = compute_visual_error(q);
+      double s_sstart_inf = error_slack.first;
+      double fov_slack = error_slack.second;
       s_sstart_inf_pix = s_sstart_inf * fx;
+      w_u = w_u_a * error_slack.first + w_u_min;
 
+      ///TODO: Monitoring
       static bool once = true;
       if (once) {
         std::cout << "k" << ";solve_ms"<< ";iters="
