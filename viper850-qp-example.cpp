@@ -71,6 +71,7 @@
 #include <visp3/core/vpMath.h>
 #include <visp3/core/vpMeterPixelConversion.h>
 #include <visp3/gui/vpDisplayFactory.h>
+#include <visp3/gui/vpPlot.h>
 #include <visp3/io/vpParseArgv.h>
 #include <visp3/robot/vpSimulatorViper850.h>
 #include <visp3/visual_features/vpFeatureBuilder.h>
@@ -294,6 +295,7 @@ int main(int argc, const char **argv)
     // open a display for the visualization
 
     vpImage<unsigned char> Iint(480, 640, 255);
+    vpPlot *plotter = nullptr;
 
     if (opt_display) {
       // We open two displays, one for the internal camera view, the other one for
@@ -303,6 +305,26 @@ int main(int argc, const char **argv)
 #else
       displayInt = vpDisplayFactory::allocateDisplay(Iint, 700, 0, "Internal view");
 #endif
+      plotter = new vpPlot(2, static_cast<int>(250 * 2), 500, static_cast<int>(Iint.getWidth()) + 80, static_cast<int>(Iint.getHeight()) + 80,
+                           "Real time curves plotter");
+      plotter->setTitle(0, "Visual features error");
+      plotter->setTitle(1, "Camera velocities");
+      plotter->initGraph(0, 8);
+      plotter->initGraph(1, 6);
+      plotter->setLegend(0, 0, "error_feat_p1_x");
+      plotter->setLegend(0, 1, "error_feat_p1_y");
+      plotter->setLegend(0, 2, "error_feat_p2_x");
+      plotter->setLegend(0, 3, "error_feat_p2_y");
+      plotter->setLegend(0, 4, "error_feat_p3_x");
+      plotter->setLegend(0, 5, "error_feat_p3_y");
+      plotter->setLegend(0, 6, "error_feat_p4_x");
+      plotter->setLegend(0, 7, "error_feat_p4_y");
+      plotter->setLegend(1, 0, "qdot_0");
+      plotter->setLegend(1, 1, "qdot_1");
+      plotter->setLegend(1, 2, "qdot_2");
+      plotter->setLegend(1, 3, "qdot_3");
+      plotter->setLegend(1, 4, "qdot_4");
+      plotter->setLegend(1, 5, "qdot_5");
     }
 
     std::cout << std::endl;
@@ -492,7 +514,7 @@ int main(int argc, const char **argv)
     while ((squared_error > 2e-6) && (!clicked)) {
       ++iter;
       double t_start = vpTime::measureTimeMs();
-      vpColVector q;
+      vpColVector q, qdot;
       robot.getPosition(vpRobot::ARTICULAR_FRAME, q);
 
       // Set the Jacobian (expressed in the end-effector frame)
@@ -657,12 +679,19 @@ int main(int argc, const char **argv)
       qp.solve();
       double t_end_qp_solve = vpTime::measureTimeMs();
       auto state_eigen = qp.results.x;
-      VectorXs q_eigen = state_eigen.block(0, 0, nu, 1);
-      visp::eigen2visp(q_eigen, q);
+      VectorXs qdot_eigen = state_eigen.block(0, 0, nu, 1);
+      visp::eigen2visp(qdot_eigen, qdot);
 
       // send the camera velocity to the controller
-      robot.setVelocity(vpRobot::ARTICULAR_FRAME, q);
-      squared_error = (task.getError()).sumSquare();
+      robot.setVelocity(vpRobot::ARTICULAR_FRAME, qdot);
+      squared_error = e.sumSquare();
+
+      // Monitoring
+      // Monitoring
+      if (opt_display) {
+        plotter->plot(0, iter, e);
+        plotter->plot(1, iter, qdot);
+      }
       static bool once_log = true;
       if (once_log) {
         once_log = false;
