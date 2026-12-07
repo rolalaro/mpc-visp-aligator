@@ -38,7 +38,7 @@ cmake --build 3rdparty/aligator/build
 cmake --install 3rdparty/aligator/build
 ```
 
-### 5. Proxsuite
+### 4. Proxsuite
 ```bash
 mkdir -p 3rdparty/proxsuite/build
 cmake 3rdparty/proxsuite -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=3rdparty/proxsuite/install -DBUILD_TESTING=OFF -DBUILD_WITH_VECTORIZATION_SUPPORT=OFF -DBUILD_WITH_OPENMP_SUPPORT=ON  -B 3rdparty/proxsuite/build
@@ -46,11 +46,19 @@ cmake --build 3rdparty/proxsuite/build
 cmake --install 3rdparty/proxsuite/build
 ```
 
+### 5. ViSP
+```bash
+mkdir -p 3rdparty/visp/build
+cmake 3rdparty/visp -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=3rdparty/visp/install  -DBUILD_APPS=OFF -DBUILD_DEMOS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_JAVA=OFF -DBUILD_TESTS=OFF -DBUILD_TUTORIALS=OFF -B 3rdparty/visp/build
+cmake --build 3rdparty/visp/build
+cmake --install 3rdparty/visp/build
+```
+
 ## Building the Example Project
 
 ```bash
 mkdir -p build
-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=3rdparty/aligator/install:3rdparty/pinocchio/install:3rdparty/coal/install:3rdparty/proxsuite/install build
+cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=3rdparty/aligator/install:3rdparty/pinocchio/install:3rdparty/coal/install:3rdparty/proxsuite/install:3rdparty/visp/install build
 cmake --build build
 ```
 
@@ -60,6 +68,6 @@ To run the executable, ensure `LD_LIBRARY_PATH` includes the installation direct
 
 ```bash
 export LD_LIBRARY_PATH=$(pwd)/3rdparty/aligator/install/lib:$(pwd)/3rdparty/pinocchio/install/lib:$(pwd)/3rdparty/coal/install/lib:$LD_LIBRARY_PATH
-./build/viper850-mpc-example -c -d
-./build/viper850-qp-example -c -d
+./build/viper850-mpc-example
+./build/viper850-qp-example
 ```

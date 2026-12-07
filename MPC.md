@@ -22,7 +22,6 @@ The MPC combines multiple objectives to ensure precise tracking and smooth motio
 ### 2.1 Visual Servoing (Image Error)
 The primary task is to minimize the distance between current image features $\mathbf{s}(q)$ and desired features $\mathbf{s}^*$:
 $$\ell_{img} = \frac{1}{2} w_{img} \|\mathbf{s}(q) - \mathbf{s}^*\|^2$$
-The weight $w_{img}$ is adapted online: it starts low to allow a smooth approach and increases as the error decreases to ensure high precision.
 
 ### 2.2 Pose Regularization
 To avoid the inherent instabilities of IBVS (like the "camera retreat" phenomenon), a pose cost is added using the $SE(3)$ distance between the current and desired camera pose:
@@ -31,6 +30,7 @@ $$\ell_{pose} = \frac{1}{2} w_{pose} \|\log(C_{curr}^{-1} C_{des})\|^2$$
 ### 2.3 Control Effort (Regularization)
 To prevent high-frequency oscillations and excessive joint velocities:
 $$\ell_{ctrl} = \frac{1}{2} w_u \|\mathbf{u}\|^2$$
+The weight $w_{u}$ is adapted online: it starts high to allow a smooth approach and decreases as the error decreases to ensure high precision.
 
 ---
 
