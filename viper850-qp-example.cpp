@@ -328,7 +328,7 @@ int main(int argc, const char **argv)
     std::cout << std::endl;
 
     // sets the initial camera location
-    vpHomogeneousMatrix cMo(-0.05, -0.05, 0.8, vpMath::rad(10), vpMath::rad(10), vpMath::rad(-30));
+    vpHomogeneousMatrix cMo(-0.05, -0.05, 0.7, vpMath::rad(10), vpMath::rad(10), vpMath::rad(-30));
 
     // Desired pose
     vpHomogeneousMatrix cdMo(vpHomogeneousMatrix(0.0, 0.0, 0.8, vpMath::rad(0), vpMath::rad(0), vpMath::rad(0)));
