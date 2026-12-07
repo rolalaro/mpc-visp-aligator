@@ -71,6 +71,7 @@
 #include <visp3/core/vpMath.h>
 #include <visp3/core/vpMeterPixelConversion.h>
 #include <visp3/gui/vpDisplayFactory.h>
+#include <visp3/gui/vpPlot.h>
 #include <visp3/io/vpParseArgv.h>
 #include <visp3/robot/vpSimulatorViper850.h>
 #include <visp3/visual_features/vpFeatureBuilder.h>
@@ -684,6 +685,7 @@ int main(int argc, const char **argv)
     // open a display for the visualization
 
     vpImage<unsigned char> Iint(480, 640, 255);
+    vpPlot *plotter = nullptr;
 
     if (opt_display) {
       // We open two displays, one for the internal camera view, the other one for
@@ -693,6 +695,26 @@ int main(int argc, const char **argv)
 #else
       displayInt = vpDisplayFactory::allocateDisplay(Iint, 700, 0, "Internal view");
 #endif
+      plotter = new vpPlot(2, static_cast<int>(250 * 2), 500, static_cast<int>(Iint.getWidth()) + 80, static_cast<int>(Iint.getHeight()) + 80,
+                           "Real time curves plotter");
+      plotter->setTitle(0, "Visual features error");
+      plotter->setTitle(1, "Camera velocities");
+      plotter->initGraph(0, 8);
+      plotter->initGraph(1, 6);
+      plotter->setLegend(0, 0, "error_feat_p1_x");
+      plotter->setLegend(0, 1, "error_feat_p1_y");
+      plotter->setLegend(0, 2, "error_feat_p2_x");
+      plotter->setLegend(0, 3, "error_feat_p2_y");
+      plotter->setLegend(0, 4, "error_feat_p3_x");
+      plotter->setLegend(0, 5, "error_feat_p3_y");
+      plotter->setLegend(0, 6, "error_feat_p4_x");
+      plotter->setLegend(0, 7, "error_feat_p4_y");
+      plotter->setLegend(1, 0, "qdot_0");
+      plotter->setLegend(1, 1, "qdot_1");
+      plotter->setLegend(1, 2, "qdot_2");
+      plotter->setLegend(1, 3, "qdot_3");
+      plotter->setLegend(1, 4, "qdot_4");
+      plotter->setLegend(1, 5, "qdot_5");
     }
 
     std::cout << std::endl;
@@ -753,15 +775,15 @@ int main(int argc, const char **argv)
 
     // ---- Parameters ---------------------------------------------------------
     const double dt = 0.01;   // 100 Hz MPC
-    const int horizon = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 20 : 50); /* 20 | 50*/   // 0.1 s lookahead
+    const int horizon = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 20 : 50); // 0.2 | 0.5 s lookahead
 
     // // ++++ For Cost terms ++++
-    const double w_img = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 6e3 : 5e2);   // 6e3 | 5e2      // Current image error weight
-    const double w_img_term = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e4 : 5e3); // 1e4 | 1e4    // terminal image error weight
-    const double w_pose = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e3 : 5e2); /* 1e3 | 5e2 */ // Current pose error weight
+    const double w_img = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 6e3 : 5e2);   // Current image error weight
+    const double w_img_term = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e4 : 5e3); // terminal image error weight
+    const double w_pose = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e3 : 5e2); // Current pose error weight
     const double w_u_min = 2.5; // Minimal velocity regularization
     const double w_u_max = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e3 : 1e3); // Maximal velocity regularization
-    double w_u = w_u_max; // 7e2 |  2.5e2           // Current velocity regularization
+    double w_u = w_u_max; // Current velocity regularization
 
     // // ++++ For Constraints terms ++++
     const double barrier_mu = 5e-2;     // barrier strength
@@ -830,7 +852,7 @@ int main(int argc, const char **argv)
     }
 
     // Helper to compute the current visual error and view constraint slack variable
-    auto compute_visual_error = [&](const VectorXs &q) {
+    auto compute_visual_error = [&](const VectorXs &q, vpColVector &error) {
       pin::forwardKinematics(model, tmp, q);
       pin::updateFramePlacement(model, tmp, cam_fid);
       double fov_slack = std::numeric_limits<double>::max();
@@ -841,13 +863,15 @@ int main(int argc, const char **argv)
         const double fov_slack_tmp = std::min({ x_max - pc.x() / Z, x_max + pc.x() / Z,
           y_max - pc.y() / Z, y_max + pc.y() / Z });
         fov_slack = std::min(fov_slack, fov_slack_tmp);
-        const double s_sstar_inf_tmp = std::max({ std::abs(pc.x() / Z - target->s_ref[i][0]), std::abs(pc.y() / Z - target->s_ref[i][1]) });
+        error[2*i] = pc.x() / Z - target->s_ref[i][0]; // Error along x-axis
+        error[2*i + 1] = pc.y() / Z - target->s_ref[i][1]; // Error along y-axis
+        const double s_sstar_inf_tmp = std::max({ std::abs(error[2*i]), std::abs(error[2*i + 1]) });
         s_sstart_inf = std::max(s_sstar_inf_tmp, s_sstart_inf);
       }
       return std::pair<double, double>(s_sstart_inf, fov_slack);
       };
-
-    std::pair<double, double> error_slack = compute_visual_error(q0);
+    vpColVector error(2* NB_POINTS);
+    std::pair<double, double> error_slack = compute_visual_error(q0, error);
     static const double w_u_a = (w_u_max - w_u_min) / error_slack.first; // Coefficient for the computation of the velocity regularization term based on the current visual error
 
     // ---- Spaces, dynamics ---------------------------------------------------
@@ -1039,13 +1063,18 @@ int main(int argc, const char **argv)
       }
 
       // Updating velocity regularization based on the current visual error
-      error_slack = compute_visual_error(q);
+      error_slack = compute_visual_error(q, error);
       double s_sstart_inf = error_slack.first;
       double fov_slack = error_slack.second;
       s_sstart_inf_pix = s_sstart_inf * fx;
       w_u = w_u_a * error_slack.first + w_u_min;
 
-      ///TODO: Monitoring
+      // Monitoring
+      if (opt_display) {
+        plotter->plot(0, k, error);
+        plotter->plot(1, k, qdot);
+      }
+
       static bool once = true;
       if (once) {
         std::cout << "k" << ";solve_ms"<< ";iters="
