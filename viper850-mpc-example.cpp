@@ -753,7 +753,7 @@ int main(int argc, const char **argv)
     robot.setRobotState(vpRobot::STATE_VELOCITY_CONTROL);
 
     // Initialise the object for the display part
-    robot.initScene(vpWireFrameSimulator::SQUARE_10CM, vpWireFrameSimulator::D_STANDARD);
+    robot.initScene(vpWireFrameSimulator::PLATE, vpWireFrameSimulator::D_STANDARD);
 
     // Initialise the position of the object relative to the pose of the
     // robot's camera
@@ -778,11 +778,11 @@ int main(int argc, const char **argv)
     const int horizon = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 20 : 50); // 0.2 | 0.5 s lookahead
 
     // // ++++ For Cost terms ++++
-    const double w_img = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 6e3 : 5e2);   // Current image error weight
-    const double w_img_term = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e4 : 5e3); // terminal image error weight
-    const double w_pose = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e3 : 5e2); // Current pose error weight
+    const double w_img = 5e2;   // Current image error weight
+    const double w_img_term = 5e3; // terminal image error weight
+    const double w_pose = 2.5e2; // Current pose error weight
     const double w_u_min = 2.5; // Minimal velocity regularization
-    const double w_u_max = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 1e3 : 1e3); // Maximal velocity regularization
+    const double w_u_max = 1e3; // Maximal velocity regularization
     double w_u = w_u_max; // Current velocity regularization
 
     // // ++++ For Constraints terms ++++
@@ -823,10 +823,10 @@ int main(int argc, const char **argv)
     // sets the point coordinates in the object frame
     const unsigned int NB_POINTS = 4;
     std::vector<vpPoint> point(NB_POINTS);
-    point[0].setWorldCoordinates(-0.05, -0.05, 0);
-    point[3].setWorldCoordinates(-0.05, 0.05, 0);
-    point[2].setWorldCoordinates(0.05, 0.05, 0);
-    point[1].setWorldCoordinates(0.05, -0.05, 0);
+    point[0].setWorldCoordinates(-0.1, -0.1, 0);
+    point[3].setWorldCoordinates(-0.1, 0.1, 0);
+    point[2].setWorldCoordinates(0.1, 0.1, 0);
+    point[1].setWorldCoordinates(0.1, -0.1, 0);
 
     // sets the desired position of the feature point s*
     std::vector<vpFeaturePoint> pd(NB_POINTS);
