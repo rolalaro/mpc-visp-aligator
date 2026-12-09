@@ -173,8 +173,8 @@ OPTIONS:                                               Default\n\
   -u <path_to_urdf>\n\
      Path towards the URDF of the robot.\n\
                   \n\
-  -f <camera_frame_name>\n\
-     Name of the camera frame in the URDF.\n\
+  -f <effector_frame_name>\n\
+     Name of the effector frame in the URDF.\n\
                   \n\
   -g <gain> \n\
      Gain of the control law. \n\
@@ -210,7 +210,7 @@ Set the program options.
   \param display : Display activation.
   \param click_allowed : Click activation.
   \param urdf_path : Path towards the URDF of the robot.
-  \param camera_frame_name : Name of the camera frame in the URDF.
+  \param effector_frame_name : Name of the effector frame in the URDF.
   \param use_manipulability : Dectivate manipulability constraints and cost.
   \param use_fov : Dectivate field of view constraints and cost.
   \param use_limits : Dectivate limits constraints and cost.
@@ -218,7 +218,7 @@ Set the program options.
   \return false if the program has to be stopped, true otherwise.
 
 */
-bool getOptions(int argc, const char **argv, bool &click_allowed, bool &display, std::string &urdf_path, std::string &camera_frame_name, bool &use_manipulability, bool &use_fov, bool &use_limits, double &gain)
+bool getOptions(int argc, const char **argv, bool &click_allowed, bool &display, std::string &urdf_path, std::string &effector_frame_name, bool &use_manipulability, bool &use_fov, bool &use_limits, double &gain)
 {
   const char *optarg_;
   int c;
@@ -247,7 +247,7 @@ bool getOptions(int argc, const char **argv, bool &click_allowed, bool &display,
       urdf_path = std::string(optarg_);
       break;
     case 'f':
-      camera_frame_name = std::string(optarg_);
+      effector_frame_name = std::string(optarg_);
       break;
     case 'h':
       usage(argv[0], nullptr);
@@ -284,11 +284,11 @@ int main(int argc, const char **argv)
     bool opt_use_fov = true;
     bool opt_use_limits = true;
     std::string opt_urdf_path = vpIoTools::createFilePath("urdf", "viper850_sim.urdf");
-    std::string opt_camera_frame_name = std::string("camera_link");
+    std::string opt_effector_frame_name = std::string("tool");
     double opt_gain = 1.;
 
     // Read the command line options
-    if (getOptions(argc, argv, opt_click_allowed, opt_display, opt_urdf_path, opt_camera_frame_name, opt_use_manipulability, opt_use_fov, opt_use_limits, opt_gain) == false) {
+    if (getOptions(argc, argv, opt_click_allowed, opt_display, opt_urdf_path, opt_effector_frame_name, opt_use_manipulability, opt_use_fov, opt_use_limits, opt_gain) == false) {
       return EXIT_FAILURE;
     }
 
@@ -329,7 +329,7 @@ int main(int argc, const char **argv)
 
     std::cout << std::endl;
     std::cout << "----------------------------------------------" << std::endl;
-    std::cout << " Test program for MPC using aligator along ViSP " << std::endl;
+    std::cout << " Test program for QP controller using proxsuite::proxqp along ViSP " << std::endl;
     std::cout << " Eye-in-hand task control, articular velocity are computed" << std::endl;
     std::cout << " Simulation " << std::endl;
     std::cout << " task : servo 4 points " << std::endl;
@@ -379,7 +379,7 @@ int main(int argc, const char **argv)
     // ---- Robot model --------------------------------------------------------
     pin::Model model;
     pin::urdf::buildModel(opt_urdf_path, model);
-    const pin::FrameIndex cam_fid = model.getFrameId(opt_camera_frame_name);
+    const pin::FrameIndex effector_fid = model.getFrameId(opt_effector_frame_name);
     const int nq = model.nq, nu = model.nv;
     const double dt_ms = 10.; // 100 Hz loop
     const double dt = dt_ms / 1000.;
@@ -473,7 +473,7 @@ int main(int argc, const char **argv)
     std::cout << "Velocity limits:" << std::endl << "\tmin: " << q_dot_min.transpose() << "\n\tmax: " << q_dot_max.transpose() << std::endl;
 
     // generate a QP problem
-    Manipulability manip_cpter(model, cam_fid);
+    Manipulability manip_cpter(model, effector_fid);
     const double weight_slack_manip = 1e3; // Heavy penalty for breaking the soft manipulability constraint (slack)
     const double cost_manipulability = 5e-3;  // Weight for smooth null-space posture projection
     const double manip_beta = 0.05; // Step sizing for manipulability optimization step
