@@ -289,7 +289,7 @@ int main(int argc, const char **argv)
 #else
       displayInt = vpDisplayFactory::allocateDisplay(Iint, 700, 0, "Internal view");
 #endif
-      plotter = new vpPlot(2, static_cast<int>(250 * 2), 500, static_cast<int>(Iint.getWidth()) + 80, static_cast<int>(Iint.getHeight()) + 80,
+      plotter = new vpPlot((opt_use_manipulability ? 3 : 2), static_cast<int>(250 * 2), 500, static_cast<int>(Iint.getWidth()) + 80, static_cast<int>(Iint.getHeight()) + 80,
                            "Real time curves plotter");
       plotter->setTitle(0, "Visual features error");
       plotter->setTitle(1, "Camera velocities");
@@ -309,11 +309,17 @@ int main(int argc, const char **argv)
       plotter->setLegend(1, 3, "qdot_3");
       plotter->setLegend(1, 4, "qdot_4");
       plotter->setLegend(1, 5, "qdot_5");
+      if (opt_use_manipulability) {
+        plotter->setTitle(2, "Manipulability m = sqrt(det(J J^T))");
+        plotter->initGraph(2, 2);
+        plotter->setLegend(2, 0, "m");
+        plotter->setLegend(2, 1, "m_{thresh}");
+      }
     }
 
     std::cout << std::endl;
     std::cout << "----------------------------------------------" << std::endl;
-    std::cout << " Test program for MPC using aligator along ViSP " << std::endl;
+    std::cout << " Test program for QP controller using vpQuadProg of ViSP " << std::endl;
     std::cout << " Eye-in-hand task control, articular velocity are computed" << std::endl;
     std::cout << " Simulation " << std::endl;
     std::cout << " task : servo 4 points " << std::endl;
@@ -445,7 +451,6 @@ int main(int argc, const char **argv)
     vpColVector cq(2 * nq);
     vpColVector qmin = robot.getJointMin();
     vpColVector qmax = robot.getJointMax();
-    std::cout << "Position limits:" << std::endl << "\tmin: " << qmin.transpose() << "\n\tmax: " << qmax.transpose() << std::endl;
     cq.insert(0U, -qmax);
     cq.insert(nq, qmin);
 
@@ -457,7 +462,6 @@ int main(int argc, const char **argv)
     const double damper_gain_over_eta = damper_gain / eta;
     vpColVector q_dot_min = -1. * umax; // rad/s
     vpColVector q_dot_max = umax; // rad/s
-    std::cout << "Velocity limits:" << std::endl << "\tmin: " << q_dot_min.transpose() << "\n\tmax: " << q_dot_max.transpose() << std::endl;
 
     // generate a QP problem
     Manipulability manip_cpter(robot);
@@ -467,6 +471,18 @@ int main(int argc, const char **argv)
     const double manip_thresh = manip_cpter.manipulability(q0) / 2.;  // Safety threshold floor for manipulability
     const double fov_margin = 20.0; // pixels
     const double weight_slack_fov = 1e3;  // weight for FoV soft constraint
+
+    // Logging limits
+    if (opt_use_fov) {
+      std::cout << "FoV limits (pixels):" << std::endl << "\tHorizontal:\n" << "\t\tmin: " << fov_margin << "\n\t\tmax: " << Iint.getCols() - fov_margin << std::endl << "\tVertical:\n" << "\t\tmin: " << fov_margin << "\n\t\tmax: " << Iint.getRows() - fov_margin << std::endl;
+    }
+    if (opt_use_manipulability) {
+      std::cout << "Manipulability limits:" << std::endl << "\tmin: " << manip_thresh << std::endl;
+    }
+    if (opt_use_limits) {
+      std::cout << "Position limits:" << std::endl << "\tmin: " << qmin.transpose() << "\n\tmax: " << qmax.transpose() << std::endl;
+      std::cout << "Velocity limits:" << std::endl << "\tmin: " << q_dot_min.transpose() << "\n\tmax: " << q_dot_max.transpose() << std::endl;
+    }
 
     unsigned int dim = nu; // We want to find q, which is of size n
     unsigned int n_eq(0); // For the moment no equality constraints
@@ -504,6 +520,7 @@ int main(int argc, const char **argv)
     // loop
     vpColVector result(dim);
     const bool use_equality = false;
+    double current_manipulability = -1.;
     int converged = 0;
     const double tol = 1e-6;
     while ((squared_error > 2e-6) && (!clicked)) {
@@ -562,7 +579,6 @@ int main(int argc, const char **argv)
       if (opt_use_fov) {
         H[s_fov_idx][s_fov_idx] = weight_slack_fov;
       }
-      H *= 2.;
 
       g = 0.;
       vpMatrix g_visual = task.lambda.getLastValue() * JtaskT * e;
@@ -588,7 +604,8 @@ int main(int argc, const char **argv)
       if (opt_use_manipulability) {
         C.insert(grad_manip.transpose(), row, 0);
         C[row][s_manip_idx] = -1.;
-        d[row] = manip_cpter.manipulability(q) - manip_thresh;
+        current_manipulability = manip_cpter.manipulability(q);
+        d[row] = current_manipulability - manip_thresh;
         row++;
 
         C[row][s_manip_idx] = -1.;
@@ -678,13 +695,17 @@ int main(int argc, const char **argv)
       if (opt_display) {
         plotter->plot(0, iter, e);
         plotter->plot(1, iter, qdot);
+        if (opt_use_manipulability) {
+          plotter->plot(2, 0, iter, current_manipulability);
+          plotter->plot(2, 1, iter, manip_thresh);
+        }
       }
       static bool once_log = true;
       if (once_log) {
         once_log = false;
         std::cout << "Iter;|| s - s* ||(m);converged;dt_total(ms);dt_solving_qp(ms);dt_visual_task(ms);";
         if (opt_use_manipulability) {
-          std::cout << "dt_manip(ms);slack_manip;";
+          std::cout << "dt_manip(ms);slack_manip;manipulability(q);";
         }
         if (opt_use_fov) {
           std::cout << "dt_fov(ms);slack_fov;";
@@ -692,11 +713,14 @@ int main(int argc, const char **argv)
         if (opt_use_limits) {
           std::cout << "dt_limits(ms);";
         }
+        for (unsigned int i = 0; i < nu; ++i) {
+          std::cout << "qdot_" << i << ";";
+        }
         std::cout << std::endl;
       }
       std::cout << iter << ";" << squared_error << ";" << converged << ";"  << t_end_qp_solve - t_start << ";" << t_end_qp_solve - t_start_qp_solve << ";" << t_start_qp_manip - t_start_qp_visu << ";";
       if (opt_use_manipulability) {
-        std::cout << t_start_qp_fov - t_start_qp_manip << ";" << result[s_manip_idx] << ";";
+        std::cout << t_start_qp_fov - t_start_qp_manip << ";" << result[s_manip_idx] << ";" << current_manipulability << ";";
       }
       if (opt_use_fov) {
         std::cout << t_start_qp_limits - t_start_qp_fov << ";" << result[s_fov_idx] << ";";
@@ -705,6 +729,12 @@ int main(int argc, const char **argv)
         std::cout << t_start_qp_solve - t_start_qp_limits << ";";
       }
 
+      std::stringstream ss;
+      qdot.transpose().csvPrint(ss);
+      std::string qdot_as_str = ss.str();
+      std::replace(qdot_as_str.begin(), qdot_as_str.end(), ',', ';');
+      qdot_as_str.erase(std::remove_if(qdot_as_str.begin(), qdot_as_str.end(), isspace), qdot_as_str.end());
+      std::cout << qdot_as_str << ";";
       std::cout << std::endl;
 
       vpTime::wait(dt_ms);
