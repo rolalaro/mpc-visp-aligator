@@ -395,7 +395,7 @@ int main(int argc, const char **argv)
     // - we want an eye-in-hand control law
     // - articular velocity are computed
     task.setServo(vpServo::EYEINHAND_L_cVe_eJe);
-    task.setInteractionMatrixType(vpServo::MEAN);
+    task.setInteractionMatrixType(vpServo::DESIRED);
 
     // Set the position of the end-effector frame in the camera frame
     vpVelocityTwistMatrix cVe(e_M_c.inverse());
