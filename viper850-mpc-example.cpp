@@ -76,6 +76,7 @@
 #include <visp3/robot/vpSimulatorViper850.h>
 #include <visp3/visual_features/vpFeatureBuilder.h>
 #include <visp3/visual_features/vpFeaturePoint.h>
+#include <visp3/vs/vpAdaptiveGain.h>
 
 #include <aligator/core/traj-opt-problem.hpp>
 #include <aligator/core/stage-model.hpp>
@@ -129,11 +130,20 @@ public:
   using Data = StageFunctionData;
 
   ImagePointResidual(const pin::Model &model, pin::FrameIndex cam_frame,
-                     std::shared_ptr<VisualTarget> target, int nu)
+                     std::shared_ptr<VisualTarget> target, int nu, const pin::GeometryData::SE3 &fMcd, const double &lambda_0, const double &lambda_inf, const double &lambda_prim)
     : Base(model.nq, nu, 2 * static_cast<int>(target->p_f.size())), model_(model), pdata_(model), fid_(cam_frame),
-    target_(std::move(target)), J_(6, model.nv)
+    target_(std::move(target)), cJc_(6, model.nv)
   {
-    J_.setZero();
+    cJc_.setZero();
+    Ls_.resize(target_->p_f.size());
+    for (std::size_t i = 0; i < target_->p_f.size(); ++i) {
+      const Eigen::Vector3d pc = fMcd.actInv(target_->p_f[i]);
+      const double Z = std::max(pc.z(), 1e-3);
+      const double x = pc.x() / Z, y = pc.y() / Z;
+      Ls_[i] << -1/Z, 0, x/Z, x *y, -(1 + x*x), y,
+        0, -1/Z, y/Z, (1 + y*y), -x *y, -x;
+    }
+    gain_.initStandard(lambda_0, lambda_inf, lambda_prim);
   }
 
   void evaluate(const ConstVectorRef &x, const ConstVectorRef &,
@@ -156,31 +166,39 @@ public:
     const Eigen::VectorXd q = x.head(model_.nq);
     pin::computeJointJacobians(model_, pdata_, q);   // runs FK for this q
     pin::updateFramePlacement(model_, pdata_, fid_); // refresh oMf for this q
-    pin::getFrameJacobian(model_, pdata_, fid_, pin::LOCAL, J_);
+    pin::getFrameJacobian(model_, pdata_, fid_, pin::LOCAL, cJc_);
     const auto &fMc = pdata_.oMf[fid_];              // now consistent with J_
     data.Jx_.setZero();
     data.Ju_.setZero();
     for (std::size_t i = 0; i < target_->p_f.size(); ++i) {
       const Eigen::Vector3d pc = fMc.actInv(target_->p_f[i]);
-      const double Z = std::max(pc.z(), 1e-3);
-      Eigen::Matrix<double, 2, 3> Ls;
-      Ls << 1, 0, -pc.x() / Z,
-        0, 1, -pc.y() / Z;
-      Ls /= Z;
-      // d p_c / dq = -J_v + [p_c]_x J_w
       data.Jx_.middleRows<2>(2 * i).noalias() =
-        Ls * (-J_.topRows<3>() + pin::skew(pc) * J_.bottomRows<3>());
+        Ls_[i] * cJc_;
     }
+    normJpinvE_ = (data.Jx_.completeOrthogonalDecomposition().pseudoInverse() * data.value_).norm();
+    lambda_ = gain_.value(normJpinvE_);
+    // data.Jx_ *= lambda_;
     data.Ju_.setZero();    // residual does not depend on u
   }
+
+  double getLambda() const { return lambda_; }
+
+  double getNormJpinvE() { return normJpinvE_; }
 
 private:
   const pin::Model &model_;
   mutable pin::Data pdata_; // not thread-safe (fine for single-threaded solver)
   pin::FrameIndex fid_;
   std::shared_ptr<VisualTarget> target_;
-  mutable MatrixXs J_;
+  mutable MatrixXs cJc_;
+  std::vector<Eigen::Matrix<double, 2, 6>> Ls_;
+  visp::vpAdaptiveGain gain_;
+  static double lambda_;
+  static double normJpinvE_;
 };
+
+double ImagePointResidual::lambda_ = 0.;
+double ImagePointResidual::normJpinvE_ = 0.;
 
 class PoseResidual : public StageFunction
 {
@@ -676,6 +694,7 @@ int main(int argc, const char **argv)
     bool opt_use_limits = true;
     std::string opt_urdf_path = vpIoTools::createFilePath("urdf", "viper850_sim.urdf");
     std::string opt_camera_frame_name = std::string("camera_link");
+    std::string opt_effector_frame_name = std::string("tool");
 
     // Read the command line options
     if (getOptions(argc, argv, opt_click_allowed, opt_display, opt_urdf_path, opt_camera_frame_name, opt_use_manipulability, opt_use_fov, opt_use_limits) == false) {
@@ -753,7 +772,7 @@ int main(int argc, const char **argv)
     robot.setRobotState(vpRobot::STATE_VELOCITY_CONTROL);
 
     // Initialise the object for the display part
-    robot.initScene(vpWireFrameSimulator::PLATE, vpWireFrameSimulator::D_STANDARD);
+    robot.initScene(vpWireFrameSimulator::SQUARE_10CM, vpWireFrameSimulator::D_STANDARD);
 
     // Initialise the position of the object relative to the pose of the
     // robot's camera
@@ -771,18 +790,20 @@ int main(int argc, const char **argv)
     pin::urdf::buildModel(opt_urdf_path, model);
     pin::Data tmp(model);
     const pin::FrameIndex cam_fid = model.getFrameId(opt_camera_frame_name);
+    const pin::FrameIndex eff_fid = model.getFrameId(opt_effector_frame_name);
     const int nq = model.nq, nu = model.nv;
 
     // ---- Parameters ---------------------------------------------------------
     const double dt = 0.01;   // 100 Hz MPC
     const int horizon = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 20 : 50); // 0.2 | 0.5 s lookahead
+    const double lambda_0 = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? .75 : 0.75), lambda_inf = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 0.4 : 0.4), lambda_prim = ((opt_use_fov || opt_use_manipulability || opt_use_limits) ? 30. : 30.);
 
     // // ++++ For Cost terms ++++
     const double w_img = 5e2;   // Current image error weight
     const double w_img_term = 5e3; // terminal image error weight
-    const double w_pose = 2.5e2; // Current pose error weight
-    const double w_u_min = 2.5; // Minimal velocity regularization
-    const double w_u_max = 1e3; // Maximal velocity regularization
+    const double w_pose = 2.5e1; // Current pose error weight
+    const double w_u_min = 2.5e-2; // Minimal velocity regularization
+    const double w_u_max = 5e1; // Maximal velocity regularization
     double w_u = w_u_max; // Current velocity regularization
 
     // // ++++ For Constraints terms ++++
@@ -823,10 +844,10 @@ int main(int argc, const char **argv)
     // sets the point coordinates in the object frame
     const unsigned int NB_POINTS = 4;
     std::vector<vpPoint> point(NB_POINTS);
-    point[0].setWorldCoordinates(-0.1, -0.1, 0);
-    point[3].setWorldCoordinates(-0.1, 0.1, 0);
-    point[2].setWorldCoordinates(0.1, 0.1, 0);
-    point[1].setWorldCoordinates(0.1, -0.1, 0);
+    point[0].setWorldCoordinates(-0.05, -0.05, 0);
+    point[3].setWorldCoordinates(-0.05, 0.05, 0);
+    point[2].setWorldCoordinates(0.05, 0.05, 0);
+    point[1].setWorldCoordinates(0.05, -0.05, 0);
 
     // sets the desired position of the feature point s*
     std::vector<vpFeaturePoint> pd(NB_POINTS);
@@ -895,8 +916,8 @@ int main(int argc, const char **argv)
     ControlBoxFunctionTpl<Scalar> u_box(nq, -umax, umax);
 
 
-    ManipulabilityConstraint manip(model, cam_fid, manip_min, nu);        // hard
-    ManipulabilityConstraint manip_soft(model, cam_fid, manip_soft_thresh, nu);  // for barrier
+    ManipulabilityConstraint manip(model, eff_fid, manip_min, nu);        // hard
+    ManipulabilityConstraint manip_soft(model, eff_fid, manip_soft_thresh, nu);  // for barrier
     FieldOfViewConstraint fov(model, cam_fid, target, x_max, y_max, z_min, nu);
     const double barrier_margin = 0.7;
     FieldOfViewConstraint fov_soft(model, cam_fid, target,
@@ -904,7 +925,11 @@ int main(int argc, const char **argv)
         barrier_margin * (img_h / 2.0) / fy, z_min, nu);
 
     // ---- Cost ----------------------------------------------------------------
-    ImagePointResidual img_res(model, cam_fid, target, nu);
+    vpHomogeneousMatrix fMcd = f_M_o * cdMo.inverse();
+    Eigen::Matrix4d fMcd_eigen;
+    visp::visp2eigen(fMcd, fMcd_eigen);
+    pin::GeometryData::SE3 fMcd_pin(fMcd_eigen);
+    ImagePointResidual img_res(model, cam_fid, target, nu, fMcd_pin, lambda_0, lambda_inf, lambda_prim);
     Eigen::Matrix4d cdMf_eigen;
     visp::visp2eigen(cdMo * f_M_o.inverse(), cdMf_eigen);
     PoseResidual pose_res(model, cam_fid, pin::SE3(cdMf_eigen), nu);
@@ -1033,19 +1058,12 @@ int main(int argc, const char **argv)
       auto t1 = std::chrono::steady_clock::now();
       const auto &res = solver.results_;
       VectorXs u0 = res.us[0];
-
-      // Filter and limit the control input to avoid jitter, especially during non-convergence
-      static VectorXs u_filtered = VectorXs::Zero(nu);
-      double alpha_filter = 0.2; // base filter coefficient (1.0 = no filter)
-      if (!res.conv) {
-        alpha_filter = 0.05; // Stronger filter when not converged
-      }
-      u0 = alpha_filter * u0 + (1.0 - alpha_filter) * u_filtered;
-      u_filtered = u0;
-
-      // Safety clip to robot limits
-      for (int i = 0; i < nu; ++i) {
-        u0[i] = std::max(-umax[i], std::min(umax[i], u0[i]));
+      // Apply law-gain
+      double lambda = img_res.getLambda();
+      u0 *= lambda;
+      if (opt_use_limits) {
+        u0.cwiseMax(-umax);
+        u0.cwiseMin(umax);
       }
 
       // 3) apply first control (here: integrate the simulated robot)
@@ -1086,6 +1104,8 @@ int main(int argc, const char **argv)
           << ";w_u"
           << ";||s - sstar||_{inf}(m)"
           << ";||s - sstar||_{inf}(pix)"
+          << ";||J^+e||"
+          << ";lambda"
           << "\n";
         once = false;
       }
@@ -1103,6 +1123,8 @@ int main(int argc, const char **argv)
         << ";" << w_u
         << ";" << s_sstart_inf
         << ";" << s_sstart_inf_pix
+        << ";" << img_res.getNormJpinvE()
+        << ";" << img_res.getLambda()
         << "\n";
 
       // The main loop has a duration of 10 ms at minimum
